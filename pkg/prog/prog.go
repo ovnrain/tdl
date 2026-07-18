@@ -10,17 +10,46 @@ import (
 	tsize "github.com/kopoli/go-terminal-size"
 )
 
+// tailReserve is the minimum display width reserved for the non-message tail of
+// a progress line (separator, percentage, bar, value/time/ETA/speed stats).
+//
+// Example tail:
+//
+//	` ... 62.6% [####....] [557.00 MB in 1m59.903s; ~ETA: 1m13s; 4.65 MB/s]`
+//
+// Under-reserving this makes the full line wrap. go-pretty rewrites progress
+// with CursorUp(N) assuming each tracker is one row; wrap desyncs that and
+// floods the terminal with pinned PS lines + progress (see #850).
+const tailReserve = 72
+
 func New(formatter progress.UnitsFormatter) progress.Writer {
 	pw := progress.NewWriter()
 	pw.SetAutoStop(false)
 
-	width := 100
-	if size, err := tsize.GetSize(); err == nil {
-		width = size.Width
+	termWidth := 100
+	if size, err := tsize.GetSize(); err == nil && size.Width > 0 {
+		termWidth = size.Width
 	}
-	width -= 50 // tail length
-	pw.SetTrackerLength(width / 5)
-	pw.SetMessageWidth(width * 3 / 5)
+
+	// Lay out message + bar within the remaining width so the full line fits
+	// one terminal row even before go-pretty's terminal-width trim kicks in.
+	usable := termWidth - tailReserve
+	if usable < 20 {
+		usable = 20
+	}
+
+	msgWidth := usable * 3 / 4
+	trackerLen := usable - msgWidth
+	if trackerLen < 8 {
+		trackerLen = 8
+		msgWidth = usable - trackerLen
+		if msgWidth < 10 {
+			msgWidth = 10
+		}
+	}
+
+	pw.SetTrackerLength(trackerLen)
+	pw.SetMessageWidth(msgWidth)
 	pw.SetStyle(progress.StyleDefault)
 	pw.SetTrackerPosition(progress.PositionRight)
 	pw.SetUpdateFrequency(time.Millisecond * 100)
