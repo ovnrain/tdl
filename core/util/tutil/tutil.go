@@ -113,8 +113,16 @@ func GetInputPeer(ctx context.Context, manager *peers.Manager, from string) (pee
 	if p, err = manager.ResolveChatID(ctx, id); err == nil {
 		return p, nil
 	}
+	directErr := err
 
-	return nil, fmt.Errorf("failed to get result from %d：%v", id, err)
+	// Private discussion groups used by channel comments often do not appear in
+	// dialogs. As a last resort, scan dialogs and resolve via parent channels'
+	// linked discussion groups (writes access_hash into peers storage).
+	if p, err = resolveChannelViaDialogs(ctx, manager, id); err == nil {
+		return p, nil
+	}
+
+	return nil, fmt.Errorf("failed to get result from %d：%v; linked discussion: %v", id, directErr, err)
 }
 
 func GetPeerID(peer tg.PeerClass) int64 {
