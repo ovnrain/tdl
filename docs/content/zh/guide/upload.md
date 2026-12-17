@@ -13,6 +13,20 @@ weight: 40
 tdl up -p /path/to/file -p /path/to/dir
 {{< /command >}}
 
+## 分组上传
+
+使用 `--group` 将文件发成相册。每组包含 2 到 10 个连续文件，组内文件的发送类型需要兼容，并且发往同一聊天和话题。只有一个文件时会单独发送。
+
+照片和视频可以混在同一个相册里。文档和音频各自只与同类文件分组。要把支持的图片作为照片与视频一起发到同一个相册，请同时传入 `--photo`。
+
+{{< command >}}
+tdl up --group --photo -p cover.jpg -p clip.mp4
+{{< /command >}}
+
+每个相册使用组内第一个文件的 `--caption` 说明文字。单独发送的文件使用自己的说明文字。
+
+同时使用 `--group` 和 `--rm` 时，Telegram 确认消息或相册发送成功后，程序才会删除对应的本地文件。
+
 ## 自定义目标
 
 上传到自定义聊天。
@@ -147,18 +161,18 @@ tdl up -p /path/to/file --caption caption.txt
 使用扩展名过滤器上传文件：
 
 {{< hint warning >}}
-扩展名仅与文件名匹配，而不是 MIME 类型。因此，这可能不会按预期工作。
+这两个过滤器都按文件名扩展名匹配，不区分大小写，也不检查 MIME 类型。
 
-白名单和黑名单不能同时使用。
+`-i`（`--include`）和 `-e`（`--exclude`）不能同时使用。
 {{< /hint >}}
 
-白名单：只上传扩展名为 `.jpg` `.png` 的文件
+只上传扩展名为 `.jpg` 或 `.png` 的文件，包括 `.JPG` 和 `.PNG`：
 
 {{< command >}}
 tdl up -p /path/to/file -p /path/to/dir -i jpg,png
 {{< /command >}}
 
-黑名单：上传除了扩展名为 `.mp4` `.flv` 的所有文件
+排除扩展名为 `.mp4` 或 `.flv` 的文件：
 
 {{< command >}}
 tdl up -p /path/to/file -p /path/to/dir -e mp4 -e flv

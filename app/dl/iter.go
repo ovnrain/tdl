@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-faster/errors"
+	"github.com/gotd/td/constant"
 	"github.com/gotd/td/telegram/peers"
 	"github.com/gotd/td/tg"
 	"go.uber.org/atomic"
@@ -43,19 +45,26 @@ type fileTemplate struct {
 	DownloadDate int64
 }
 
+type albumMessageKey struct {
+	peerID    constant.TDLibPeerID
+	messageID int
+}
+
 type iter struct {
+	media   mediaSelector
 	pool    dcpool.Pool
 	manager *peers.Manager
 	dialogs []*tmessage.Dialog
 	tpl     *template.Template
-	include map[string]struct{}
-	exclude map[string]struct{}
+	include filterMap.Extensions
+	exclude filterMap.Extensions
 	opts    Options
 	delay   time.Duration
 
-	mu          *sync.Mutex
-	finished    map[int]struct{}
-	fingerprint string
+	mu                *sync.Mutex
+	finished          map[int]struct{}
+	fingerprint       string
+	seenAlbumMessages map[albumMessageKey]struct{}
 	// This param is kept for potential future use but is currently unused.
 	// preSum       []int
 	logicalPos   int // logical position for finished tracking
@@ -86,9 +95,8 @@ func newIter(pool dcpool.Pool, manager *peers.Manager, dialog [][]*tmessage.Dial
 		return nil, errors.Errorf("you must specify at least one message")
 	}
 
-	// include and exclude
-	includeMap := filterMap.New(opts.Include, fsutil.AddPrefixDot)
-	excludeMap := filterMap.New(opts.Exclude, fsutil.AddPrefixDot)
+	includeMap := filterMap.NewExtensions(opts.Include)
+	excludeMap := filterMap.NewExtensions(opts.Exclude)
 
 	// to keep fingerprint stable
 	sortDialogs(dialogs, opts.Desc)
@@ -103,9 +111,10 @@ func newIter(pool dcpool.Pool, manager *peers.Manager, dialog [][]*tmessage.Dial
 		tpl:     tpl,
 		delay:   delay,
 
-		mu:          &sync.Mutex{},
-		finished:    make(map[int]struct{}),
-		fingerprint: fingerprint(dialogs),
+		mu:                &sync.Mutex{},
+		finished:          make(map[int]struct{}),
+		fingerprint:       fingerprint(dialogs, opts.VideoQuality),
+		seenAlbumMessages: make(map[albumMessageKey]struct{}),
 		// This param is kept for potential future use but is currently unused.
 		// preSum:       preSum(dialogs),
 		logicalPos:     0,
@@ -168,6 +177,22 @@ func (i *iter) process(ctx context.Context) (ret bool, skip bool) {
 		}
 	}()
 
+	// Fast path: skip messages already finished in a prior run without resolving
+	// them via the Telegram API. Resuming a large download with --continue used
+	// to stall here, because every finished message still triggered a
+	// messages.GetHistory request (FromInputPeer + GetSingleMessage) before
+	// reaching the finished check below.
+	//
+	// Restricted to non-group mode: group mode advances logicalPos by the album
+	// size, which is only known after fetching the message, so skipping here
+	// would desync logicalPos from the saved progress.
+	if !i.opts.Group {
+		if _, ok := i.finished[startLogicalPos]; ok {
+			i.logicalPos++
+			return false, true
+		}
+	}
+
 	from, err := i.manager.FromInputPeer(ctx, peer)
 	if err != nil {
 		i.err = errors.Wrap(err, "resolve from input peer")
@@ -216,12 +241,15 @@ func (i *iter) processSingle(ctx context.Context, message *tg.Message, from peer
 		return false, true
 	}
 
+	selected := i.media.selectMedia(message.Media, item)
+	item = selected.Media
+
 	// process include and exclude
 	ext := filepath.Ext(item.Name)
-	if _, ok = i.include[ext]; len(i.include) > 0 && !ok {
+	if len(i.include) > 0 && !i.include.Contains(ext) {
 		return false, true
 	}
-	if _, ok = i.exclude[ext]; len(i.exclude) > 0 && ok {
+	if i.exclude.Contains(ext) {
 		return false, true
 	}
 
@@ -274,7 +302,8 @@ func (i *iter) processSingle(ctx context.Context, message *tg.Message, from peer
 
 		to: to,
 
-		opts: i.opts,
+		opts:      i.opts,
+		shortEdge: selected.shortEdge,
 	}
 
 	return true, false
@@ -289,8 +318,15 @@ func (i *iter) processGrouped(ctx context.Context, message *tg.Message, from pee
 
 	hasValid := false
 
+	peerID := from.TDLibPeerID()
 	for idx, msg := range grouped {
 		logicalPos := startLogicalPos + idx
+		key := albumMessageKey{peerID: peerID, messageID: msg.ID}
+		if _, seen := i.seenAlbumMessages[key]; seen {
+			continue
+		}
+		// A previously finished member also counts as seen on resume.
+		i.seenAlbumMessages[key] = struct{}{}
 
 		// check if this grouped message is already finished
 		if _, ok := i.finished[logicalPos]; ok {
@@ -310,7 +346,7 @@ func (i *iter) processGrouped(ctx context.Context, message *tg.Message, from pee
 		}
 	}
 
-	// increment logical position by the number of messages in the group
+	// Keep the original positions for resume data, including duplicate members.
 	i.logicalPos += len(grouped)
 
 	return hasValid, !hasValid
@@ -335,7 +371,7 @@ func (i *iter) Finished() map[int]struct{} {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	return i.finished
+	return maps.Clone(i.finished)
 }
 
 func (i *iter) Fingerprint() string {
@@ -413,7 +449,7 @@ func sortDialogs(dialogs []*tmessage.Dialog, desc bool) {
 // 	return sum
 // }
 
-func fingerprint(dialogs []*tmessage.Dialog) string {
+func fingerprint(dialogs []*tmessage.Dialog, quality VideoQuality) string {
 	endian := binary.BigEndian
 	buf, b := &bytes.Buffer{}, make([]byte, 8)
 	for _, m := range dialogs {
@@ -425,5 +461,9 @@ func fingerprint(dialogs []*tmessage.Dialog) string {
 		}
 	}
 
-	return fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))
+	id := fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))
+	if quality == OriginalVideoQuality { // Keep checkpoints from before quality selection usable in original mode.
+		return id
+	}
+	return id + "-video-" + quality.String()
 }

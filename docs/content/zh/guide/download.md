@@ -75,6 +75,19 @@ tdl dl -u https://t.me/tdl/1 -t 8 -l 4
 tdl dl -f result.json --desc
 {{< /command >}}
 
+## 视频画质
+
+`--video-quality` 可指定 `original`（默认值），或任意正整数，末尾可加 `p` 或 `P`。数值表示视频短边的像素数，例如 `480`、`720p`、`1080p`。可用画质取决于 Telegram 为该视频提供的版本。
+
+默认下载消息附带的原生文件。指定分辨率时，优先选择与目标匹配的版本。缺少目标画质时，先选低于目标的最高一档；没有更低画质时，再选高于目标的最低一档。备用版本的文件名带有实际画质后缀，例如 `video_480p.mp4`。
+
+{{< command >}}
+tdl dl -u https://t.me/tdl/1 --video-quality 720p
+tdl dl -u https://t.me/tdl/1 --video-quality original
+{{< /command >}}
+
+使用 `--continue` 时，请沿用上次下载的画质参数。
+
 ## MIME 探测：
 
 如果文件扩展名与 MIME 类型不匹配，tdl将使用正确的扩展名重命名文件。
@@ -118,18 +131,18 @@ tdl dl -u https://t.me/tdl/1 --takeout
 使用扩展名过滤器下载文件：
 
 {{< hint warning >}}
-扩展名仅与文件名匹配，而不是 MIME 类型。因此，这可能不会按预期工作。
+这两个过滤器都按文件名扩展名匹配，不区分大小写，也不检查 MIME 类型。
 
-白名单和黑名单不能同时使用。
+`-i`（`--include`）和 `-e`（`--exclude`）不能同时使用。
 {{< /hint >}}
 
-白名单：只下载扩展名为 `.jpg` `.png` 的文件
+只下载扩展名为 `.jpg` 或 `.png` 的文件，包括 `.JPG` 和 `.PNG`：
 
 {{< command >}}
 tdl dl -u https://t.me/tdl/1 -i jpg,png
 {{< /command >}}
 
-黑名单：下载除了扩展名为 `.mp4` `.flv` 的所有文件
+排除扩展名为 `.mp4` 或 `.flv` 的文件：
 
 {{< command >}}
 tdl dl -u https://t.me/tdl/1 -e mp4,flv
